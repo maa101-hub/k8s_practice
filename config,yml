@@ -1,0 +1,59 @@
+# Specifies that we are creating a Kind Kubernetes cluster
+kind: Cluster
+
+# Specifies the Kind configuration API version
+apiVersion: kind.x-k8s.io/v1alpha4
+
+# Defines the list of nodes in the Kubernetes cluster
+nodes:
+
+  # ---------------- CONTROL PLANE NODE ----------------
+
+  # Manages and controls the entire Kubernetes cluster
+  - role: control-plane
+
+    # Docker image containing Kubernetes version 1.31.2
+    image: kindest/node:v1.31.2
+
+
+  # ---------------- WORKER NODE 1 ----------------
+
+  # Worker node responsible for running application workloads
+  - role: worker
+
+    # Kubernetes node image and version
+    image: kindest/node:v1.31.2
+
+
+  # ---------------- WORKER NODE 2 ----------------
+
+  # Second worker node for running application workloads
+  - role: worker
+
+    # Kubernetes node image and version
+    image: kindest/node:v1.31.2
+
+    # Maps host machine ports to this Kind node's ports
+    extraPortMappings:
+
+      # ---------------- HTTP PORT ----------------
+
+      # Port inside the Kind node container
+      - containerPort: 80
+
+        # Port exposed on the host machine (EC2)
+        hostPort: 80
+
+        # Network transport protocol
+        protocol: TCP
+
+      # ---------------- HTTPS PORT ----------------
+
+      # HTTPS port inside the Kind node container
+      - containerPort: 443
+
+        # HTTPS port exposed on the host machine (EC2)
+        hostPort: 443
+
+        # Network transport protocol
+        protocol: TCP
