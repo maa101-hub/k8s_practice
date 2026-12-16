@@ -1,0 +1,6 @@
+kind: CronJon
+apiVersion: batch/v1
+metadata:
+  name: cron-job
+  namespace: nginx
+
