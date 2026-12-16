@@ -777,3 +777,381 @@ kubectl rollout restart deployment/notes-app-dep -n notes-app
 ```
 
 ---
+
+# Kubernetes Day 3 – Practical Revision Notes
+
+## 1. StatefulSet
+
+A StatefulSet manages stateful applications that require stable Pod identities, stable network names and persistent storage. Unlike Deployment Pods, StatefulSet Pods have predictable names such as mysql-stateful-0, mysql-stateful-1 and mysql-stateful-2.
+
+Use cases: MySQL, PostgreSQL, MongoDB, Kafka and ZooKeeper.
+
+### StatefulSet vs Deployment
+
+| Deployment | StatefulSet |
+|---|---|
+| Typically stateless applications | Stateful applications |
+| Generated Pod names | Stable ordinal Pod names |
+| No automatic per-replica PVC templates | Supports volumeClaimTemplates |
+| No guaranteed scaling order | Ordered scaling by default |
+| Interchangeable replicas | Stable replica identities |
+
+### Practical MySQL StatefulSet
+
+Create the namespace first:
+
+```bash
+kubectl create namespace mysql
+```
+
+Create the Secret and headless Service from the following sections before applying this StatefulSet.
+
+```yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql-stateful
+  namespace: mysql
+spec:
+  serviceName: mysql-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mysql
+  template:
+    metadata:
+      labels:
+        app: mysql
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.0
+          ports:
+            - containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: password
+            - name: MYSQL_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: mysql-config
+                  key: MYSQL_DATABASE
+          volumeMounts:
+            - name: mysql-data
+              mountPath: /var/lib/mysql
+  volumeClaimTemplates:
+    - metadata:
+        name: mysql-data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
+```
+
+Save as stateful.yml. This example requires a default StorageClass or a matching manually provisioned PV. Check with `kubectl get storageclass`.
+
+Important fields:
+- serviceName: governing headless Service name.
+- replicas: desired number of Pods.
+- template: Pod configuration (singular, not templates).
+- volumeClaimTemplates: creates a separate PVC for each replica.
+- podManagementPolicy: OrderedReady (default) or Parallel.
+
+```bash
+kubectl apply -f stateful.yml
+kubectl get statefulsets -n mysql
+kubectl get pods -n mysql -o wide
+kubectl get pvc -n mysql
+kubectl describe statefulset mysql-stateful -n mysql
+kubectl logs mysql-stateful-0 -n mysql
+kubectl delete pod mysql-stateful-0 -n mysql
+```
+
+After Pod deletion, the controller recreates mysql-stateful-0 with its existing PVC. PVCs are retained by default when scaling down or deleting a StatefulSet.
+
+Important: Increasing replicas to three does NOT configure MySQL replication. It creates three independent MySQL instances unless replication is configured separately. One replica is used for this practice example.
+
+## 2. Headless Service
+
+A Headless Service is a Service with clusterIP: None. It does not allocate a virtual ClusterIP. With a selector, DNS returns addresses of eligible backend Pods, enabling direct Pod discovery.
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql-headless
+  namespace: mysql
+spec:
+  clusterIP: None
+  selector:
+    app: mysql
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+```
+
+Save as headless-service.yml.
+
+### DNS names
+
+Assuming the default cluster domain cluster.local:
+
+- Service: mysql-headless.mysql.svc.cluster.local
+- Pod 0: mysql-stateful-0.mysql-headless.mysql.svc.cluster.local
+- Pod 1 (if created): mysql-stateful-1.mysql-headless.mysql.svc.cluster.local
+
+Pod DNS records normally depend on readiness unless publishNotReadyAddresses is enabled.
+
+| ClusterIP Service | Headless Service |
+|---|---|
+| Virtual Service IP | No virtual Service IP |
+| Service-level traffic distribution | Direct Pod discovery through DNS |
+| Common for stateless applications | Common for StatefulSets |
+
+```bash
+kubectl apply -f headless-service.yml
+kubectl get svc -n mysql
+kubectl get endpointslices -n mysql
+kubectl run dns-test -n mysql --rm -it --restart=Never --image=busybox:1.36 -- nslookup mysql-headless.mysql.svc.cluster.local
+```
+
+## 3. ConfigMap
+
+ConfigMap stores non-sensitive application configuration separately from container images. Examples: database host, port, application mode, configuration files.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mysql-config
+  namespace: mysql
+data:
+  MYSQL_DATABASE: notes
+  DB_HOST: mysql-headless.mysql.svc.cluster.local
+  DB_PORT: "3306"
+```
+
+Save as configmap.yml.
+
+### Inject individual values
+
+```yaml
+env:
+  - name: DB_HOST
+    valueFrom:
+      configMapKeyRef:
+        name: mysql-config
+        key: DB_HOST
+```
+
+### Inject all keys as environment variables
+
+```yaml
+envFrom:
+  - configMapRef:
+      name: mysql-config
+```
+
+### Mount as files (Pod spec excerpt)
+
+```yaml
+containers:
+  - name: app
+    image: busybox
+    command: ["sleep", "3600"]
+    volumeMounts:
+      - name: config-volume
+        mountPath: /etc/app-config
+        readOnly: true
+volumes:
+  - name: config-volume
+    configMap:
+      name: mysql-config
+```
+
+```bash
+kubectl apply -f configmap.yml
+kubectl get configmaps -n mysql
+kubectl describe configmap mysql-config -n mysql
+kubectl edit configmap mysql-config -n mysql
+kubectl rollout restart statefulset/mysql-stateful -n mysql
+```
+
+Environment variables do not automatically update in running containers. Mounted ConfigMap files generally update eventually, except subPath mounts; applications may need to reload them. ConfigMaps must be in the same namespace as consuming Pods.
+
+## 4. Secret
+
+A Secret stores sensitive configuration such as passwords, API tokens and credentials. Kubernetes Secret data is base64-encoded, not encrypted by base64. Use RBAC, encryption at rest and restricted access.
+
+### Create Secret
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mysql-secret
+  namespace: mysql
+type: Opaque
+stringData:
+  password: REPLACE_WITH_A_STRONG_PASSWORD
+```
+
+Save locally as secret.yml, replace the placeholder and do not commit the real password to GitHub.
+
+- data: expects base64-encoded values.
+- stringData: accepts plain text; Kubernetes converts it into data.
+- Opaque: general-purpose Secret type.
+- kubernetes.io/dockerconfigjson: registry credentials.
+- kubernetes.io/tls: TLS certificates and keys.
+
+### Use in a container
+
+```yaml
+env:
+  - name: MYSQL_ROOT_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: mysql-secret
+        key: password
+```
+
+```bash
+kubectl apply -f secret.yml
+kubectl get secrets -n mysql
+kubectl describe secret mysql-secret -n mysql
+```
+
+Secret values can also be mounted as files. Environment variable changes require container recreation. Updating a MySQL initialization Secret does not automatically change the password in an already initialized database.
+
+| ConfigMap | Secret |
+|---|---|
+| Non-sensitive configuration | Sensitive configuration |
+| Plain configuration values | Base64-encoded data in API representation |
+| Hostnames, ports, settings | Passwords, tokens, certificates |
+
+## 5. ResourceQuota
+
+ResourceQuota restricts total resource consumption within a namespace. It prevents one namespace from consuming more than its assigned budget.
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: practice-quota
+  namespace: nginx
+spec:
+  hard:
+    requests.cpu: "1"
+    requests.memory: 512Mi
+    limits.cpu: "2"
+    limits.memory: 1Gi
+    pods: "5"
+    persistentvolumeclaims: "3"
+    requests.storage: 5Gi
+```
+
+Save as resourcequota.yml. This is an illustrative namespace budget, not a measured capacity recommendation for your EC2 instance.
+
+### Requests vs Limits
+
+- CPU request: CPU capacity considered during scheduling.
+- Memory request: memory capacity considered during scheduling.
+- CPU limit: CPU usage above the limit is generally throttled.
+- Memory limit: exceeding it can result in an OOM kill.
+- 1000m CPU = 1 CPU; 500m = half a CPU.
+- 1024Mi = 1Gi.
+
+### Example container resource configuration
+
+```yaml
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+```
+
+Place resources inside the container definition. These values are examples for a small NGINX container, not MySQL sizing recommendations.
+
+```bash
+kubectl apply -f resourcequota.yml
+kubectl get resourcequota -n nginx
+kubectl describe resourcequota practice-quota -n nginx
+kubectl get events -n nginx
+```
+
+When CPU/memory quotas require requests and limits, Pods without those fields may be rejected unless defaults are supplied by a LimitRange. Quotas reject new resources that exceed the budget; they do not automatically evict existing Pods.
+
+### ResourceQuota vs LimitRange
+
+ResourceQuota controls aggregate namespace usage. LimitRange controls defaults, minimums and maximums for individual resources such as containers or Pods.
+
+## 6. Complete practice flow
+
+```bash
+kubectl apply -f configmap.yml
+kubectl apply -f secret.yml
+kubectl apply -f headless-service.yml
+kubectl apply -f stateful.yml
+kubectl get pods,svc,pvc -n mysql
+kubectl rollout status statefulset/mysql-stateful -n mysql
+kubectl exec -it mysql-stateful-0 -n mysql -- mysql -u root -p
+```
+
+Enter the configured password when prompted.
+
+Architecture: ConfigMap + Secret -> MySQL StatefulSet -> Stable Pod -> Dedicated PVC -> PV. Headless Service provides stable DNS discovery.
+
+## 7. Common errors and debugging
+
+- unknown field spec.templates: use spec.template (singular).
+- PVC Pending: check StorageClass, PV availability and storage quota.
+- CreateContainerConfigError: check Secret/ConfigMap names, keys and namespaces.
+- CrashLoopBackOff: inspect logs and previous logs.
+- DNS lookup failure: check Service selectors, Pod readiness and EndpointSlices.
+- exceeded quota: check namespace usage and requested resources.
+- OOMKilled: inspect memory limits and actual application usage.
+
+```bash
+kubectl get pods -A
+kubectl describe pod mysql-stateful-0 -n mysql
+kubectl logs mysql-stateful-0 -n mysql --previous
+kubectl get events -n mysql
+kubectl get pv
+kubectl get pvc -n mysql
+kubectl get storageclass
+kubectl apply -f stateful.yml --dry-run=client
+```
+
+## 8. Interview questions
+
+1. Why StatefulSet? Stable identities, ordered lifecycle by default and per-replica storage.
+2. Does StatefulSet automatically replicate databases? No, application-level replication must be configured.
+3. What is a headless Service? A Service without a virtual ClusterIP that enables direct endpoint discovery.
+4. What happens if a StatefulSet Pod is deleted? It is recreated with its stable identity and existing claim, if retained.
+5. What is volumeClaimTemplates? A template for creating individual PVCs for StatefulSet replicas.
+6. Why ConfigMap? Separate non-sensitive configuration from application images.
+7. Are Secrets encrypted by base64? No.
+8. Can ConfigMap changes update environment variables automatically? No, recreate the containers.
+9. What is ResourceQuota? A namespace-level aggregate resource budget.
+10. What is LimitRange? A policy for individual resource defaults and constraints.
+11. What happens when CPU limits are exceeded? CPU usage is generally throttled.
+12. What happens when memory limits are exceeded? A container may be OOMKilled.
+
+## Day 3 Summary
+
+StatefulSet = stable identity and persistent storage.
+Headless Service = direct Pod discovery and stable DNS.
+ConfigMap = non-sensitive configuration.
+Secret = sensitive configuration.
+ResourceQuota = namespace-level resource budget.
+
+These are practice examples, not a verified production MySQL deployment. Actual storage provisioning, cluster capacity and database credentials must be checked in your environment.
+
