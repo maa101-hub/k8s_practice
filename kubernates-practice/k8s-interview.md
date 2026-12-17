@@ -1155,3 +1155,1191 @@ ResourceQuota = namespace-level resource budget.
 
 These are practice examples, not a verified production MySQL deployment. Actual storage provisioning, cluster capacity and database credentials must be checked in your environment.
 
+
+# Kubernetes Day 4 – Practical Revision Notes
+
+## 1. Horizontal Pod Autoscaler (HPA)
+
+Horizontal Pod Autoscaler automatically increases or decreases the number of Pod replicas based on resource utilization or other configured metrics.
+
+### Why HPA?
+
+- Handles increasing application traffic.
+- Automatically scales applications.
+- Reduces unnecessary resource consumption.
+- Improves application availability.
+
+### Execution flow
+
+High Traffic → CPU Utilization Increases → HPA → Increase Pod Replicas
+
+Low Traffic → CPU Utilization Decreases → HPA → Decrease Pod Replicas
+
+### Prerequisites
+
+- Metrics Server for CPU and memory metrics.
+- Deployment or another scalable workload.
+- CPU requests configured for CPU utilization-based scaling.
+
+### HPA YAML
+
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: nginx-hpa
+  namespace: nginx
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: nginx-deployment
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+```
+
+### Resource configuration in Deployment
+
+```yaml
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "500m"
+    memory: "256Mi"
+```
+
+### Important fields
+
+| Field | Description |
+|---|---|
+| scaleTargetRef | Workload to scale |
+| minReplicas | Minimum number of replicas |
+| maxReplicas | Maximum number of replicas |
+| metrics | Metrics used for scaling |
+| averageUtilization | Target utilization relative to resource requests |
+
+### HPA formula
+
+```text
+Desired Replicas = ceil(
+  Current Replicas × Current Metric / Target Metric
+)
+```
+
+Example:
+
+```text
+Current replicas = 2
+Current CPU utilization = 90%
+Target CPU utilization = 60%
+
+Desired replicas = ceil(2 × 90 / 60)
+                 = 3
+```
+
+Actual scaling also considers stabilization, missing metrics and scaling policies.
+
+### Important commands
+
+```bash
+kubectl apply -f hpa.yml -n nginx
+
+kubectl get hpa -n nginx
+
+kubectl describe hpa nginx-hpa -n nginx
+
+kubectl top pods -n nginx
+
+kubectl top nodes
+
+kubectl get pods -n nginx -w
+
+kubectl delete hpa nginx-hpa -n nginx
+```
+
+Create HPA using a command:
+
+```bash
+kubectl autoscale deployment nginx-deployment \
+  --cpu-percent=70 --min=1 --max=5 -n nginx
+```
+
+---
+
+## 2. Vertical Pod Autoscaler (VPA)
+
+Vertical Pod Autoscaler automatically recommends or adjusts CPU and memory requests for containers based on their resource consumption.
+
+HPA increases the number of Pods, whereas VPA adjusts the resources allocated to Pods.
+
+### Use cases
+
+- Database applications.
+- Memory-intensive applications.
+- Applications with unpredictable resource requirements.
+- Resource optimization.
+- Avoiding over-provisioning.
+
+### VPA components
+
+- Recommender: Calculates recommended resource requests.
+- Updater: Applies resource changes according to the configured update mode.
+- Admission Controller: Sets recommended resources when Pods are created.
+
+### VPA YAML
+
+VPA must be installed separately before applying this resource.
+
+```yaml
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: nginx-vpa
+  namespace: nginx
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: nginx-deployment
+  updatePolicy:
+    updateMode: "Off"
+  resourcePolicy:
+    containerPolicies:
+      - containerName: nginx
+        minAllowed:
+          cpu: "100m"
+          memory: "128Mi"
+        maxAllowed:
+          cpu: "1"
+          memory: "512Mi"
+        controlledResources:
+          - cpu
+          - memory
+```
+
+### Update modes
+
+| Mode | Description |
+|---|---|
+| Off | Provides recommendations without applying them |
+| Initial | Applies recommendations when Pods are created |
+| Recreate | May evict Pods to apply new resource requests |
+| InPlaceOrRecreate | Attempts in-place updates when supported, otherwise recreates Pods |
+
+Supported modes depend on the installed VPA and Kubernetes versions.
+
+### Important commands
+
+```bash
+kubectl apply -f vpa.yml -n nginx
+
+kubectl get vpa -n nginx
+
+kubectl describe vpa nginx-vpa -n nginx
+
+kubectl delete vpa nginx-vpa -n nginx
+```
+
+### HPA vs VPA
+
+| HPA | VPA |
+|---|---|
+| Horizontal scaling | Vertical scaling |
+| Changes Pod count | Changes resource requests |
+| Adds or removes replicas | Adjusts CPU and memory |
+| Suitable for scalable web applications | Useful for resource optimization |
+| Built-in Kubernetes resource | Requires separate installation |
+
+Avoid using HPA and VPA to automatically control the same CPU or memory utilization metrics without a coordinated scaling strategy.
+
+---
+
+## 3. Kubernetes Probes
+
+Probes are health checks used by Kubernetes to determine whether an application is running correctly.
+
+### Types of probes
+
+1. Liveness Probe
+2. Readiness Probe
+3. Startup Probe
+
+### Liveness Probe
+
+Checks whether the application is alive.
+
+If the liveness probe repeatedly fails, Kubernetes restarts the container.
+
+### Readiness Probe
+
+Checks whether the application is ready to receive traffic.
+
+If the readiness probe fails, the Pod is marked NotReady and normally stops receiving Service traffic.
+
+The container is not restarted just because readiness fails.
+
+### Startup Probe
+
+Checks whether the application has successfully started.
+
+Useful for applications that require a long initialization time.
+
+Liveness and readiness probes are disabled until the startup probe succeeds.
+
+### Probes YAML
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-probe-deployment
+  namespace: nginx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx-probe
+  template:
+    metadata:
+      labels:
+        app: nginx-probe
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:latest
+          ports:
+            - containerPort: 80
+
+          startupProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 5
+            failureThreshold: 30
+
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 3
+```
+
+### Probe mechanisms
+
+| Mechanism | Description |
+|---|---|
+| httpGet | Sends an HTTP request |
+| tcpSocket | Checks TCP connectivity |
+| exec | Executes a command inside the container |
+| grpc | Performs a gRPC health check |
+
+### Important fields
+
+| Field | Description |
+|---|---|
+| initialDelaySeconds | Delay before starting the probe |
+| periodSeconds | Interval between health checks |
+| timeoutSeconds | Maximum time allowed for a check |
+| failureThreshold | Consecutive failures required |
+| successThreshold | Consecutive successes required |
+
+### Difference between probes
+
+| Probe | Purpose | Failure action |
+|---|---|---|
+| Liveness | Is application alive? | Restart container |
+| Readiness | Can application accept traffic? | Mark Pod NotReady |
+| Startup | Has application started? | Restart container after failure threshold |
+
+### Commands
+
+```bash
+kubectl apply -f probes.yml -n nginx
+
+kubectl get pods -n nginx
+
+kubectl describe pod <pod-name> -n nginx
+
+kubectl get events -n nginx
+
+kubectl logs <pod-name> -n nginx --previous
+```
+
+---
+
+## 4. Taints and Tolerations
+
+Taints and tolerations control which Pods are allowed to run on particular Kubernetes nodes.
+
+### Taint
+
+A taint is applied to a node to repel Pods that do not have a matching toleration.
+
+### Toleration
+
+A toleration is applied to a Pod to allow it to be scheduled on a node with a matching taint.
+
+A toleration permits scheduling but does not guarantee that the Pod will run on that node.
+
+### Use cases
+
+- Dedicated database nodes.
+- GPU nodes.
+- Production-specific nodes.
+- Isolating special workloads.
+- Node maintenance.
+
+### Check available nodes
+
+```bash
+kubectl get nodes
+```
+
+### Apply taint
+
+```bash
+kubectl taint nodes <worker-node> \
+  dedicated=database:NoSchedule
+```
+
+### Taint effects
+
+| Effect | Description |
+|---|---|
+| NoSchedule | New Pods without matching toleration cannot be scheduled |
+| PreferNoSchedule | Scheduler tries to avoid placing unmatched Pods |
+| NoExecute | Unmatched Pods are prevented from scheduling and existing unmatched Pods may be evicted |
+
+### Toleration YAML
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: database-pod
+  namespace: nginx
+spec:
+  containers:
+    - name: nginx
+      image: nginx:latest
+  tolerations:
+    - key: "dedicated"
+      operator: "Equal"
+      value: "database"
+      effect: "NoSchedule"
+```
+
+### Toleration operators
+
+- Equal: Key and value must match.
+- Exists: Only the specified key needs to match, regardless of value.
+
+### Important commands
+
+```bash
+kubectl describe node <worker-node>
+
+kubectl apply -f toleration.yml -n nginx
+
+kubectl get pods -n nginx -o wide
+```
+
+Remove taint:
+
+```bash
+kubectl taint nodes <worker-node> \
+  dedicated=database:NoSchedule-
+```
+
+### Execution flow
+
+Node Taint → Scheduler Checks Pod Tolerations → Matching Pod Allowed → Unmatched Pod Restricted
+
+---
+
+## 5. KEDA – Kubernetes Event-Driven Autoscaling
+
+KEDA stands for Kubernetes Event-Driven Autoscaling.
+
+It automatically scales Kubernetes workloads based on external events and application metrics.
+
+Unlike traditional CPU-based autoscaling, KEDA can scale applications based on queue length, messages, scheduled events and other external signals.
+
+### Use cases
+
+- Kafka consumers.
+- RabbitMQ workers.
+- Background processing.
+- Redis queues.
+- AWS SQS message processing.
+- Scheduled workload scaling.
+
+### KEDA components
+
+- KEDA Operator: Manages scaling resources.
+- Metrics Adapter: Exposes external metrics to Kubernetes.
+- Scaler: Retrieves metrics from an event source.
+- ScaledObject: Defines scaling configuration for a workload.
+- ScaledJob: Creates Jobs based on events.
+
+### Execution flow
+
+Event Source → KEDA Scaler → External Metrics → HPA → Pod Scaling
+
+KEDA also manages activation and scaling to zero where supported.
+
+### Install KEDA using Helm
+
+```bash
+helm repo add kedacore https://kedacore.github.io/charts
+
+helm repo update
+
+helm install keda kedacore/keda \
+  --namespace keda --create-namespace
+```
+
+Verify installation:
+
+```bash
+kubectl get pods -n keda
+
+kubectl get crd | grep keda
+```
+
+### KEDA ScaledObject YAML
+
+Example using the cron scaler:
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: nginx-scaler
+  namespace: nginx
+spec:
+  scaleTargetRef:
+    name: nginx-deployment
+
+  minReplicaCount: 0
+  maxReplicaCount: 5
+
+  pollingInterval: 30
+  cooldownPeriod: 60
+
+  triggers:
+    - type: cron
+      metadata:
+        timezone: Asia/Kolkata
+        start: "0 9 * * *"
+        end: "0 18 * * *"
+        desiredReplicas: "3"
+```
+
+This example maintains three replicas during the scheduled window and can scale down to zero outside it.
+
+### Important fields
+
+| Field | Description |
+|---|---|
+| scaleTargetRef | Deployment or workload to scale |
+| minReplicaCount | Minimum number of replicas |
+| maxReplicaCount | Maximum number of replicas |
+| pollingInterval | Interval for checking triggers |
+| cooldownPeriod | Wait time before scaling to zero |
+| triggers | Event source and scaling conditions |
+
+### Important commands
+
+```bash
+kubectl apply -f scaledobject.yml -n nginx
+
+kubectl get scaledobject -n nginx
+
+kubectl describe scaledobject nginx-scaler -n nginx
+
+kubectl get hpa -n nginx
+
+kubectl get pods -n nginx -w
+
+kubectl logs deployment/keda-operator -n keda
+```
+
+### HPA vs VPA vs KEDA
+
+| HPA | VPA | KEDA |
+|---|---|---|
+| Scales replicas | Adjusts resource requests | Scales based on events |
+| CPU, memory, custom metrics | CPU and memory consumption | Queues, Kafka, cron and external metrics |
+| Usually maintains at least one replica | Does not manage replica count | Supports scaling to zero |
+| Built-in resource | External component | External component |
+
+Do not create an independent HPA and a KEDA ScaledObject targeting the same Deployment without explicitly coordinating their ownership.
+
+---
+
+## 6. Node Affinity
+
+Node Affinity controls which nodes a Pod should be scheduled on based on node labels.
+
+It provides more flexible scheduling rules than nodeSelector.
+
+### Use cases
+
+- Scheduling database workloads on storage nodes.
+- Scheduling GPU workloads on GPU nodes.
+- Separating production and development workloads.
+- Scheduling applications in specific availability zones.
+
+### Add labels to nodes
+
+```bash
+kubectl get nodes
+
+kubectl label nodes <worker-node> disktype=ssd
+
+kubectl get nodes --show-labels
+```
+
+### Types of Node Affinity
+
+**requiredDuringSchedulingIgnoredDuringExecution**
+
+Hard rule: The Pod must be scheduled on a node that satisfies the condition.
+
+**preferredDuringSchedulingIgnoredDuringExecution**
+
+Soft rule: The scheduler prefers matching nodes but can use other suitable nodes.
+
+IgnoredDuringExecution means changing a node label after scheduling does not automatically evict the Pod.
+
+### Node Affinity YAML
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: affinity-pod
+  namespace: nginx
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: disktype
+                operator: In
+                values:
+                  - ssd
+
+  containers:
+    - name: nginx
+      image: nginx:latest
+```
+
+### Preferred Node Affinity
+
+```yaml
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - key: disktype
+              operator: In
+              values:
+                - ssd
+```
+
+### Node Affinity operators
+
+- In
+- NotIn
+- Exists
+- DoesNotExist
+- Gt
+- Lt
+
+### Important commands
+
+```bash
+kubectl apply -f affinity.yml -n nginx
+
+kubectl get pods -n nginx -o wide
+
+kubectl describe pod affinity-pod -n nginx
+```
+
+Remove node label:
+
+```bash
+kubectl label nodes <worker-node> disktype-
+```
+
+### Taints vs Node Affinity
+
+| Taints and Tolerations | Node Affinity |
+|---|---|
+| Repels unwanted Pods | Attracts or restricts Pods |
+| Taint applied to node | Affinity applied to Pod |
+| Toleration permits scheduling | Affinity selects suitable nodes |
+| Useful for node isolation | Useful for workload placement |
+
+Both can be used together to dedicate nodes to specific workloads.
+
+---
+
+## 7. Kubernetes Cluster Administrator
+
+A Kubernetes Cluster Administrator is responsible for managing, maintaining, securing and monitoring the Kubernetes cluster.
+
+### Responsibilities
+
+- Cluster installation and configuration.
+- Control plane and worker node management.
+- Application deployment.
+- Resource management.
+- Networking and storage configuration.
+- Authentication and authorization.
+- Cluster monitoring and logging.
+- Cluster upgrades.
+- Backup and disaster recovery.
+- Troubleshooting application and infrastructure issues.
+
+### Kubernetes control plane components
+
+| Component | Responsibility |
+|---|---|
+| kube-apiserver | Handles Kubernetes API requests |
+| etcd | Stores cluster state |
+| kube-scheduler | Selects nodes for Pods |
+| kube-controller-manager | Runs reconciliation controllers |
+| cloud-controller-manager | Integrates with cloud infrastructure when configured |
+
+### Worker node components
+
+| Component | Responsibility |
+|---|---|
+| kubelet | Manages Pods on the node |
+| kube-proxy | Implements Service networking in standard configurations |
+| Container Runtime | Runs containers |
+| CNI Plugin | Provides Pod networking |
+
+### Cluster administration commands
+
+```bash
+kubectl cluster-info
+
+kubectl get nodes
+
+kubectl get nodes -o wide
+
+kubectl describe node <node-name>
+
+kubectl get namespaces
+
+kubectl get pods -A
+
+kubectl get events -A
+
+kubectl top nodes
+
+kubectl top pods -A
+
+kubectl config current-context
+
+kubectl config get-contexts
+
+kubectl api-resources
+```
+
+### Node maintenance
+
+Mark a node unschedulable:
+
+```bash
+kubectl cordon <node-name>
+```
+
+Evict eligible workloads for maintenance:
+
+```bash
+kubectl drain <node-name> --ignore-daemonsets
+```
+
+Allow scheduling again:
+
+```bash
+kubectl uncordon <node-name>
+```
+
+### Difference between cordon and drain
+
+- Cordon: Prevents new Pods from scheduling on the node.
+- Drain: Marks the node unschedulable and evicts eligible existing workloads.
+
+Drain can disrupt applications and may be blocked by PodDisruptionBudgets or local storage. Use a practice cluster and verify workloads before executing it.
+
+---
+
+## 8. RBAC – Role-Based Access Control
+
+RBAC is a Kubernetes authorization mechanism used to control access to Kubernetes API resources.
+
+It determines which users, groups or ServiceAccounts can perform specific operations.
+
+### Authentication vs Authorization
+
+- Authentication: Who are you?
+- Authorization: What are you allowed to do?
+- Admission Control: Should this authenticated and authorized request be accepted or modified?
+
+### RBAC components
+
+| Component | Purpose |
+|---|---|
+| ServiceAccount | Provides an identity to workloads |
+| Role | Defines permissions within a namespace |
+| ClusterRole | Defines permissions that can be used at cluster or namespace scope |
+| RoleBinding | Assigns permissions within a namespace |
+| ClusterRoleBinding | Assigns ClusterRole permissions cluster-wide |
+
+### RBAC execution flow
+
+User or ServiceAccount → API Server → Authentication → RBAC Authorization → Admission Control → Resource Operation
+
+### Step 1: Create ServiceAccount
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nginx-sa
+  namespace: nginx
+```
+
+A ServiceAccount provides an identity to applications running inside Kubernetes.
+
+```bash
+kubectl apply -f service-account.yml
+
+kubectl get serviceaccounts -n nginx
+```
+
+### Step 2: Create Role
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-reader
+  namespace: nginx
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+```
+
+This Role allows reading Pods but does not allow creating or deleting them.
+
+### Important RBAC verbs
+
+| Verb | Purpose |
+|---|---|
+| get | Read a specific resource |
+| list | List resources |
+| watch | Observe resource changes |
+| create | Create resources |
+| update | Update resources |
+| patch | Partially update resources |
+| delete | Delete resources |
+
+### Step 3: Create RoleBinding
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pod-reader-binding
+  namespace: nginx
+subjects:
+  - kind: ServiceAccount
+    name: nginx-sa
+    namespace: nginx
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pod-reader
+```
+
+RoleBinding connects the ServiceAccount with the permissions defined in the Role.
+
+### Step 4: Attach ServiceAccount to Pod
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rbac-pod
+  namespace: nginx
+spec:
+  serviceAccountName: nginx-sa
+  containers:
+    - name: nginx
+      image: nginx:latest
+```
+
+For a Deployment, serviceAccountName is placed inside template.spec.
+
+### Step 5: Apply RBAC resources
+
+```bash
+kubectl apply -f service-account.yml
+
+kubectl apply -f role.yml
+
+kubectl apply -f role-binding.yml
+
+kubectl apply -f pod.yml
+```
+
+### Step 6: Verify permissions
+
+Check whether ServiceAccount can list Pods:
+
+```bash
+kubectl auth can-i list pods \
+  --as=system:serviceaccount:nginx:nginx-sa \
+  -n nginx
+```
+
+Expected output:
+
+```text
+yes
+```
+
+Check whether ServiceAccount can delete Pods:
+
+```bash
+kubectl auth can-i delete pods \
+  --as=system:serviceaccount:nginx:nginx-sa \
+  -n nginx
+```
+
+Expected output:
+
+```text
+no
+```
+
+These commands require impersonation permission. The expected results assume no additional RBAC bindings grant those permissions.
+
+### ClusterRole YAML
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: node-reader
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+    verbs:
+      - get
+      - list
+      - watch
+```
+
+### ClusterRoleBinding YAML
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: node-reader-binding
+subjects:
+  - kind: ServiceAccount
+    name: nginx-sa
+    namespace: nginx
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: node-reader
+```
+
+This grants the ServiceAccount permission to read cluster-level Node resources.
+
+### Role vs ClusterRole
+
+| Role | ClusterRole |
+|---|---|
+| Namespace-level resource | Cluster-level resource |
+| Permissions for namespaced resources | Can define permissions for namespaced and cluster-level resources |
+| Used with RoleBinding | Used with RoleBinding or ClusterRoleBinding |
+
+### RoleBinding vs ClusterRoleBinding
+
+| RoleBinding | ClusterRoleBinding |
+|---|---|
+| Grants permissions within one namespace | Grants permissions cluster-wide |
+| References Role or ClusterRole | References ClusterRole |
+| Namespace-level resource | Cluster-level resource |
+
+### Important RBAC commands
+
+```bash
+kubectl get sa -n nginx
+
+kubectl get roles -n nginx
+
+kubectl get rolebindings -n nginx
+
+kubectl get clusterroles
+
+kubectl get clusterrolebindings
+
+kubectl describe role pod-reader -n nginx
+
+kubectl describe rolebinding pod-reader-binding -n nginx
+
+kubectl auth can-i --list -n nginx
+```
+
+### RBAC best practices
+
+- Follow the principle of least privilege.
+- Create separate ServiceAccounts for different applications.
+- Avoid unnecessary cluster-admin permissions.
+- Avoid wildcard permissions unless required.
+- Use namespace-level permissions whenever possible.
+- Disable automatic ServiceAccount token mounting for workloads that do not need Kubernetes API access.
+- Regularly review permissions.
+
+---
+
+## 9. Common Errors and Troubleshooting
+
+### Error 1: HPA shows unknown metrics
+
+```text
+TARGETS: <unknown>/70%
+```
+
+Possible reasons:
+
+- Metrics Server is not installed or working.
+- CPU requests are missing.
+- Metrics are not available yet.
+
+Commands:
+
+```bash
+kubectl top nodes
+
+kubectl top pods -n nginx
+
+kubectl describe hpa nginx-hpa -n nginx
+
+kubectl get apiservice v1beta1.metrics.k8s.io
+```
+
+### Error 2: VPA or KEDA resource not recognized
+
+```text
+no matches for kind
+```
+
+Reason: Required Custom Resource Definitions or controllers are not installed.
+
+```bash
+kubectl get crd
+```
+
+### Error 3: Pod stuck in Pending state
+
+Possible reasons:
+
+- Node affinity conditions do not match.
+- Node taint is not tolerated.
+- Insufficient CPU or memory.
+- Storage is unavailable.
+
+```bash
+kubectl describe pod <pod-name> -n nginx
+
+kubectl get nodes --show-labels
+
+kubectl get events -n nginx
+```
+
+### Error 4: Container restarting repeatedly
+
+Possible reasons:
+
+- Liveness probe failure.
+- Startup probe failure.
+- Application crash.
+- Memory limit exceeded.
+
+```bash
+kubectl describe pod <pod-name> -n nginx
+
+kubectl logs <pod-name> -n nginx --previous
+```
+
+### Error 5: RBAC Forbidden
+
+```text
+Error from server (Forbidden)
+```
+
+Reason: User or ServiceAccount does not have the required permissions.
+
+```bash
+kubectl auth can-i get pods -n nginx
+
+kubectl get rolebindings -n nginx
+```
+
+---
+
+## 10. Important Interview Questions
+
+**Q1. What is HPA?**
+
+HPA automatically scales the number of workload replicas based on configured metrics.
+
+**Q2. What is VPA?**
+
+VPA recommends or adjusts CPU and memory requests based on application resource consumption.
+
+**Q3. What is the difference between horizontal and vertical scaling?**
+
+Horizontal scaling changes the number of instances. Vertical scaling changes the resources allocated to instances.
+
+**Q4. What is Metrics Server?**
+
+Metrics Server collects resource usage metrics from kubelets and exposes them through the Kubernetes Metrics API.
+
+**Q5. What is the difference between liveness and readiness probes?**
+
+Liveness checks whether a container should be restarted. Readiness checks whether a Pod should receive traffic.
+
+**Q6. Why is Startup Probe required?**
+
+It protects slow-starting applications from premature liveness failures during initialization.
+
+**Q7. What is a taint?**
+
+A node-level scheduling restriction that repels Pods without matching tolerations.
+
+**Q8. Does toleration guarantee scheduling on a tainted node?**
+
+No. It only permits scheduling. Other scheduling requirements must also be satisfied.
+
+**Q9. What is Node Affinity?**
+
+A scheduling mechanism that selects or prefers nodes based on their labels.
+
+**Q10. What is KEDA?**
+
+An event-driven autoscaling component for Kubernetes workloads.
+
+**Q11. Can KEDA scale Pods to zero?**
+
+Yes, for supported trigger configurations.
+
+**Q12. What is RBAC?**
+
+Role-Based Access Control is an authorization mechanism that manages Kubernetes API permissions.
+
+**Q13. What is a ServiceAccount?**
+
+A Kubernetes identity used by workloads and other automated processes.
+
+**Q14. What is the difference between Role and ClusterRole?**
+
+Role is namespace-scoped, while ClusterRole is cluster-scoped and can define permissions for both namespaced and cluster-level resources.
+
+**Q15. What is the purpose of RoleBinding?**
+
+It grants permissions defined in a Role or ClusterRole to users, groups or ServiceAccounts within a namespace.
+
+**Q16. What is the difference between cordon and drain?**
+
+Cordon prevents new scheduling. Drain additionally evicts eligible existing workloads.
+
+**Q17. What is the principle of least privilege?**
+
+Granting only the minimum permissions required to perform a task.
+
+---
+
+## 11. Day 4 Quick Revision Cheat Sheet
+
+| Concept | Remember |
+|---|---|
+| HPA | Increase or decrease Pod count |
+| VPA | Adjust CPU and memory requests |
+| Liveness Probe | Restart unhealthy container |
+| Readiness Probe | Control application traffic |
+| Startup Probe | Protect slow application startup |
+| Taint | Repel Pods |
+| Toleration | Permit scheduling on tainted nodes |
+| Node Affinity | Select nodes using labels |
+| KEDA | Event-driven autoscaling |
+| ServiceAccount | Workload identity |
+| Role | Define namespace permissions |
+| RoleBinding | Assign namespace permissions |
+| ClusterRole | Define reusable or cluster-level permissions |
+| ClusterRoleBinding | Grant permissions cluster-wide |
+| Cordon | Stop new scheduling |
+| Drain | Evict eligible workloads |
+| Uncordon | Enable scheduling |
+
+---
+
+## Day 4 Summary
+
+Today I practiced advanced Kubernetes concepts including Horizontal Pod Autoscaling, Vertical Pod Autoscaling, application health probes, Taints and Tolerations, KEDA, Node Affinity, Cluster Administration and RBAC.
+
+I learned how Kubernetes automatically scales applications, monitors container health, schedules workloads on specific nodes and manages application permissions using ServiceAccounts, Roles and RoleBindings.
+
+These concepts are important for building scalable, reliable, secure and production-ready Kubernetes applications.
+
+### Practice Notes
+
+- Metrics Server, VPA and KEDA require appropriate installation and configuration.
+- HPA, VPA and KEDA examples should be practiced separately to avoid conflicting scaling controllers.
+- The YAML examples use the nginx namespace and existing nginx-deployment where applicable.
+- Replace node names with actual Kind worker node names.
+- These are reference configurations and have not been executed against the running cluster.
+
